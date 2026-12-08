@@ -75,6 +75,12 @@ export function TodoList({
 
   const open = todos.filter((t) => !t.completed && inView(t));
   const done = todos.filter((t) => t.completed && inView(t));
+  if (variant === "dated") {
+    const byDateAsc = (a: TodoRecord, b: TodoRecord) =>
+      (a.date ?? "").localeCompare(b.date ?? "");
+    open.sort(byDateAsc);
+    done.sort(byDateAsc);
+  }
   // External and High are pinned in their own buckets (external above
   // high); low is out of this view entirely, so everything else keeps the
   // date buckets.
