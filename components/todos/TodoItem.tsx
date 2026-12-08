@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Lock } from "lucide-react";
+import { Check, Lock, Repeat } from "lucide-react";
 import { cn, formatDDMMYY } from "@/lib/utils";
 import { isBlocked } from "@/lib/local/graph";
 import { toggleTodo } from "@/lib/local/mutations";
@@ -80,6 +80,9 @@ export function TodoItemContent({
           )}
           {blocked && (
             <Lock className="h-3.5 w-3.5" aria-label="Blocked" />
+          )}
+          {todo.recurringId && (
+            <Repeat className="h-3.5 w-3.5" aria-label="Recurring" />
           )}
           {todo.date && (
             <span

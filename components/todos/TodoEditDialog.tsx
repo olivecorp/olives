@@ -1,15 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Trash2, X } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Repeat, Trash2, X } from "lucide-react";
+import { cn, toISODate } from "@/lib/utils";
+import { formatRecurrence, type RecurrenceRule } from "@/lib/recurrence";
 import {
   CycleError,
+  createRecurringTodo,
   createTodo,
   deleteTodo,
   updateTodo,
 } from "@/lib/local/mutations";
-import type { TodoRecord } from "@/lib/local/types";
+import { materializeRecurringTodos } from "@/lib/local/recurring";
+import type { RecurringTodoRecord, TodoRecord } from "@/lib/local/types";
+import { RecurrencePicker } from "@/components/RecurrencePicker";
 import { BlockerPicker, type BlockerSelection } from "./BlockerPicker";
 
 const PRIORITIES = [
@@ -26,6 +30,9 @@ interface Draft {
   priority: "high" | "low" | "external" | null;
   blockerId: string | null;
   blockerText: string | null;
+  recurrence: RecurrenceRule | null;
+  assignDate: boolean;
+  skipIfOpen: boolean;
 }
 
 /**
@@ -42,6 +49,8 @@ export function TodoEditDialog({
   userId,
   todo,
   todos,
+  recurringRule,
+  onEditRecurring,
   onClose,
 }: {
   userId: string;
@@ -49,15 +58,22 @@ export function TodoEditDialog({
    *  the todo in one shot. */
   todo?: TodoRecord;
   todos: TodoRecord[];
+  recurringRule?: RecurringTodoRecord;
+  onEditRecurring?: (id: string) => void;
   onClose: () => void;
 }) {
+  const today = toISODate(new Date());
   const [text, setText] = useState(todo?.text ?? "");
   const [draft, setDraft] = useState<Draft>({
     date: "",
     priority: null,
     blockerId: null,
     blockerText: null,
+    recurrence: null,
+    assignDate: true,
+    skipIfOpen: true,
   });
+  const [showRepeat, setShowRepeat] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
@@ -137,14 +153,39 @@ export function TodoEditDialog({
     const trimmed = text.trim(); // outer only — inner newlines are content
     if (todo) {
       if (trimmed && trimmed !== todo.text) void updateTodo(todo.id, { text: trimmed });
+      if (!todo.recurringId && draft.recurrence && trimmed) {
+        void createRecurringTodo(userId, {
+          text: trimmed,
+          priority: todo.priority ?? null,
+          blockerText: todo.blockerText ?? null,
+          recurrence: draft.recurrence,
+          startDate: todo.date || today,
+          assignDate: draft.assignDate,
+          skipIfOpen: draft.skipIfOpen,
+          lastGeneratedDate: todo.date ?? today,
+          linkTodoId: todo.id,
+        });
+      }
     } else if (trimmed) {
-      void createTodo(userId, {
-        text: trimmed,
-        date: draft.date || null,
-        priority: draft.priority,
-        blockerId: draft.blockerId,
-        blockerText: draft.blockerText,
-      });
+      if (draft.recurrence) {
+        void createRecurringTodo(userId, {
+          text: trimmed,
+          priority: draft.priority,
+          blockerText: draft.blockerText,
+          recurrence: draft.recurrence,
+          startDate: draft.date || today,
+          assignDate: draft.assignDate,
+          skipIfOpen: draft.skipIfOpen,
+        }).then(() => materializeRecurringTodos(userId));
+      } else {
+        void createTodo(userId, {
+          text: trimmed,
+          date: draft.date || null,
+          priority: draft.priority,
+          blockerId: draft.blockerId,
+          blockerText: draft.blockerText,
+        });
+      }
     }
     onClose();
   }
@@ -276,6 +317,70 @@ export function TodoEditDialog({
             <p className="text-right text-xs text-[var(--color-nocheck)]" role="alert">
               {error}
             </p>
+          )}
+
+          {recurringRule ? (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                Repeat
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onEditRecurring?.(recurringRule.id);
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] px-2.5 text-xs font-medium text-[var(--color-check)] hover:bg-black/5"
+              >
+                <Repeat className="h-3.5 w-3.5" />
+                {formatRecurrence(recurringRule.recurrence, recurringRule.startDate)}
+                {recurringRule.paused ? " (paused)" : ""}
+              </button>
+            </div>
+          ) : !showRepeat ? (
+            <button
+              type="button"
+              onClick={() => setShowRepeat(true)}
+              className="inline-flex h-8 items-center gap-1.5 self-start rounded-lg border border-[var(--border)] px-2.5 text-xs text-[var(--muted)] hover:bg-black/5"
+            >
+              <Repeat className="h-3.5 w-3.5" />
+              Repeat…
+            </button>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                Repeat
+              </span>
+              <RecurrencePicker
+                value={draft.recurrence}
+                anchorDate={date || today}
+                onChange={(r) => setDraft((d) => ({ ...d, recurrence: r }))}
+              />
+              {draft.recurrence && (
+                <div className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={draft.skipIfOpen}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, skipIfOpen: e.target.checked }))
+                      }
+                    />
+                    <span>Skip adding if already open</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={draft.assignDate}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, assignDate: e.target.checked }))
+                      }
+                    />
+                    <span>Set due date on each added todo</span>
+                  </label>
+                </div>
+              )}
+            </div>
           )}
         </div>
 

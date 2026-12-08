@@ -4,6 +4,7 @@ import type {
   FolderRecord,
   NoteRecord,
   OutboxEntry,
+  RecurringTodoRecord,
   TodoRecord,
 } from "./types";
 
@@ -26,6 +27,7 @@ export class ProductivityDb extends Dexie {
   events!: Table<EventRecord, string>;
   notes!: Table<NoteRecord, string>;
   folders!: Table<FolderRecord, string>;
+  recurringTodos!: Table<RecurringTodoRecord, string>;
   outbox!: Table<OutboxEntry, string>;
   meta!: Table<MetaEntry, string>;
 
@@ -36,6 +38,15 @@ export class ProductivityDb extends Dexie {
       events: "id, userId, updatedAt, [userId+date]",
       notes: "id, userId, updatedAt",
       folders: "id, userId, updatedAt",
+      outbox: "id, queuedAt",
+      meta: "key",
+    });
+    this.version(2).stores({
+      todos: "id, userId, updatedAt",
+      events: "id, userId, updatedAt, [userId+date]",
+      notes: "id, userId, updatedAt",
+      folders: "id, userId, updatedAt",
+      recurringTodos: "id, userId, updatedAt",
       outbox: "id, queuedAt",
       meta: "key",
     });
@@ -58,4 +69,10 @@ export function getDb(): ProductivityDb {
 }
 
 /** The tables that hold synced records (outbox/meta are engine-internal). */
-export const RECORD_TABLES = ["todos", "events", "notes", "folders"] as const;
+export const RECORD_TABLES = [
+  "todos",
+  "events",
+  "notes",
+  "folders",
+  "recurringTodos",
+] as const;

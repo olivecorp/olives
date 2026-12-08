@@ -1,3 +1,4 @@
+import { addDaysISO, diffDaysISO, matchesRecurrence } from "../recurrence";
 import type { EventRecord, NoteRecord, TodoRecord } from "./types";
 
 // Unified calendar feed: events + dated todos + dated notes side by side.
@@ -13,6 +14,13 @@ export interface FeedEntry {
   time: string | null;
   allDay: boolean;
   startMin: number | null;
+  endMin?: number | null;
+  /** Present when an event spans multiple days (1-based day index + total days). */
+  span?: { day: number; total: number };
+  /** Occurrence start date ("YYYY-MM-DD") for events (used when skipping a recurring occurrence). */
+  occurrenceDate?: string;
+  /** True when the event comes from a recurring rule. */
+  recurring?: boolean;
   /** Todos only. */
   completed?: boolean;
   /** Events only: added via the external API (/api/v1/external/events). */
@@ -39,23 +47,86 @@ function minutesLabel(min: number | null): string | null {
 }
 
 const SORT_END = 10_000; // after any real minute (0–1439)
+const MAX_MULTI_DAY_SPAN = 90;
+
+function pushEventForDay(
+  entries: FeedEntry[],
+  e: EventRecord,
+  dateISO: string,
+  occStart: string,
+  durationDays: number,
+  recurring: boolean,
+) {
+  const total = durationDays + 1;
+  const day = diffDaysISO(occStart, dateISO) + 1;
+  const span = total > 1 ? { day, total } : undefined;
+
+  let allDay = e.allDay;
+  let startMin: number | null = e.allDay ? null : (e.startMin ?? null);
+  let endMin: number | null = e.allDay ? null : (e.endMin ?? null);
+  let time: string | null = e.allDay ? null : minutesLabel(e.startMin);
+
+  if (!e.allDay && total > 1) {
+    if (day === 1) {
+      startMin = e.startMin ?? 0;
+      endMin = 1440;
+      time = minutesLabel(startMin);
+    } else if (day < total) {
+      allDay = true;
+      startMin = null;
+      endMin = null;
+      time = null;
+    } else {
+      startMin = 0;
+      endMin = e.endMin ?? 1440;
+      time = `→${minutesLabel(endMin) ?? "24:00"}`;
+    }
+  }
+
+  entries.push({
+    kind: "event",
+    id: e.id,
+    title: e.title || "(untitled event)",
+    time,
+    allDay,
+    startMin,
+    endMin,
+    span,
+    occurrenceDate: occStart,
+    recurring,
+    external: e.source === "external",
+  });
+}
 
 /** One day's entries, all-day first then by start time, then by kind. */
 export function buildDayFeed(dateISO: string, data: UnifiedData): FeedEntry[] {
   const entries: FeedEntry[] = [];
 
   for (const e of data.events) {
-    if (e.deleted || e.date !== dateISO) continue;
-    entries.push({
-      kind: "event",
-      id: e.id,
-      title: e.title || "(untitled event)",
-      time: e.allDay ? null : minutesLabel(e.startMin),
-      allDay: e.allDay,
-      startMin: e.allDay ? null : (e.startMin ?? null),
-      external: e.source === "external",
-    });
+    if (e.deleted) continue;
+    const duration =
+      e.endDate && e.endDate > e.date
+        ? Math.min(diffDaysISO(e.date, e.endDate), MAX_MULTI_DAY_SPAN)
+        : 0;
+
+    if (!e.recurrence) {
+      const endISO = duration > 0 ? addDaysISO(e.date, duration) : e.date;
+      if (dateISO >= e.date && dateISO <= endISO) {
+        pushEventForDay(entries, e, dateISO, e.date, duration, false);
+      }
+      continue;
+    }
+
+    const excluded = e.excludedDates?.length ? new Set(e.excludedDates) : null;
+    for (let offset = 0; offset <= duration; offset++) {
+      const occStart = offset === 0 ? dateISO : addDaysISO(dateISO, -offset);
+      if (excluded?.has(occStart)) continue;
+      if (matchesRecurrence(e.recurrence, e.date, occStart)) {
+        pushEventForDay(entries, e, dateISO, occStart, duration, true);
+      }
+    }
   }
+
   for (const t of data.todos) {
     if (t.deleted || t.date !== dateISO) continue;
     entries.push({
@@ -81,24 +152,12 @@ export function buildDayFeed(dateISO: string, data: UnifiedData): FeedEntry[] {
   }
 
   entries.sort((a, b) => {
-    const ka = (a.allDay ? -1 : (a.startMin ?? SORT_END));
-    const kb = (b.allDay ? -1 : (b.startMin ?? SORT_END));
+    const ka = a.allDay ? -1 : (a.startMin ?? SORT_END);
+    const kb = b.allDay ? -1 : (b.startMin ?? SORT_END);
     if (ka !== kb) return ka - kb;
     return a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title);
   });
   return entries;
-}
-
-function nextDayISO(iso: string): string {
-  const d = new Date(
-    Number(iso.slice(0, 4)),
-    Number(iso.slice(5, 7)) - 1,
-    Number(iso.slice(8, 10)) + 1,
-  );
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
 }
 
 /** Feeds for every day in [fromISO, toISO] inclusive — Map may miss empty days. */
@@ -113,7 +172,7 @@ export function buildRangeFeeds(
   for (let i = 0; i < 400 && cur <= toISO; i++) {
     const feed = buildDayFeed(cur, data);
     if (feed.length > 0) out.set(cur, feed);
-    cur = nextDayISO(cur);
+    cur = addDaysISO(cur, 1);
   }
   return out;
 }

@@ -205,7 +205,9 @@ export function CalendarClient() {
               dateISO={selected}
               entries={buildDayFeed(selected, data)}
               onAdd={() => setDialog({ date: selected, startMin: null })}
-              onEventClick={(id) => setDialog({ eventId: id, date: selected })}
+              onEventClick={(id, occ) =>
+                setDialog({ eventId: id, date: selected, occurrenceDate: occ })
+              }
             />
           )}
         </>
@@ -216,14 +218,18 @@ export function CalendarClient() {
           feeds={weekFeeds}
           today={today}
           onSlotClick={(iso, startMin) => setDialog({ date: iso, startMin })}
-          onEventClick={(id) => setDialog({ eventId: id, date: anchor })}
+          onEventClick={(id, occ) =>
+            setDialog({ eventId: id, date: occ ?? anchor, occurrenceDate: occ })
+          }
         />
       ) : (
         <AgendaList
           days={agendaRange.days}
           feeds={agendaFeeds}
           today={today}
-          onEventClick={(id) => setDialog({ eventId: id, date: anchor })}
+          onEventClick={(id, occ) =>
+            setDialog({ eventId: id, date: occ ?? anchor, occurrenceDate: occ })
+          }
         />
       )}
 
@@ -249,7 +255,7 @@ function DayDetail({
   dateISO: string;
   entries: ReturnType<typeof buildDayFeed>;
   onAdd: () => void;
-  onEventClick: (id: string) => void;
+  onEventClick: (id: string, occurrenceDate?: string) => void;
 }) {
   return (
     <section className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
@@ -271,7 +277,7 @@ function DayDetail({
         <ul className="flex flex-col gap-1">
           {entries.map((f) => (
             <li
-              key={`${f.kind}:${f.id}`}
+              key={`${f.kind}:${f.id}:${f.occurrenceDate ?? ""}`}
               className="flex items-center gap-2 text-sm"
             >
               <span
@@ -290,9 +296,19 @@ function DayDetail({
                     "min-w-0 flex-1 truncate text-left hover:underline",
                     f.external && "font-medium text-[var(--color-exempt)]",
                   )}
-                  onClick={() => onEventClick(f.id)}
+                  onClick={() => onEventClick(f.id, f.occurrenceDate)}
                 >
                   {feedTitle(f)}
+                  {f.span && (
+                    <span className="ml-1.5 text-xs text-[var(--color-check)]">
+                      Day {f.span.day}/{f.span.total}
+                    </span>
+                  )}
+                  {f.recurring && (
+                    <span className="ml-1 text-xs text-[var(--muted)]" title="Recurring">
+                      ↻
+                    </span>
+                  )}
                 </button>
               ) : (
                 <Link

@@ -22,13 +22,14 @@ export async function resetLocalData(): Promise<void> {
     const db = getDb();
     await db.transaction(
       "rw",
-      [db.todos, db.events, db.notes, db.folders, db.outbox, db.meta],
+      [db.todos, db.events, db.notes, db.folders, db.recurringTodos, db.outbox, db.meta],
       () =>
         Promise.all([
           db.todos.clear(),
           db.events.clear(),
           db.notes.clear(),
           db.folders.clear(),
+          db.recurringTodos.clear(),
           db.outbox.clear(),
           db.meta.clear(),
         ]),

@@ -26,7 +26,7 @@ export function AgendaList({
   days: string[];
   feeds: Map<string, FeedEntry[]>;
   today: string;
-  onEventClick: (eventId: string) => void;
+  onEventClick: (eventId: string, occurrenceDate?: string) => void;
 }) {
   const visible = days.filter((iso) => (feeds.get(iso) ?? []).length > 0);
   if (visible.length === 0) {
@@ -82,6 +82,16 @@ export function AgendaList({
                       )}
                     >
                       {feedTitle(f)}
+                      {f.span && (
+                        <span className="ml-1.5 text-xs text-[var(--color-check)]">
+                          Day {f.span.day}/{f.span.total}
+                        </span>
+                      )}
+                      {f.recurring && (
+                        <span className="ml-1 text-xs text-[var(--muted)]" title="Recurring">
+                          ↻
+                        </span>
+                      )}
                     </span>
                     <span className="shrink-0 text-xs tabular-nums text-[var(--muted)]">
                       {f.time ?? (f.allDay ? "all day" : "")}
@@ -91,9 +101,12 @@ export function AgendaList({
                 const rowClass =
                   "flex w-full items-center gap-2 py-1.5 text-left";
                 return (
-                  <li key={`${f.kind}:${f.id}`}>
+                  <li key={`${f.kind}:${f.id}:${f.occurrenceDate ?? ""}`}>
                     {f.kind === "event" ? (
-                      <button className={rowClass} onClick={() => onEventClick(f.id)}>
+                      <button
+                        className={rowClass}
+                        onClick={() => onEventClick(f.id, f.occurrenceDate)}
+                      >
                         {inner}
                       </button>
                     ) : (

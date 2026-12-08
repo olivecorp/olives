@@ -3,6 +3,7 @@ import { pushLocalRecords } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { jsonError } from "@/lib/api-helpers";
 import { EMPTY_CHANGES, type BaseRecord, type SyncChanges } from "@/lib/local/types";
+import { isValidRecurrenceRule } from "@/lib/recurrence";
 
 // Hard cap per table per request — the client's sync engine batches at 200;
 // anything larger is rejected rather than trusted.
@@ -21,14 +22,19 @@ function validateChanges(
   changes: Partial<SyncChanges>,
   userId: string,
 ): string | null {
-  for (const table of ["todos", "events", "notes", "folders"] as const) {
+  for (const table of ["todos", "events", "notes", "folders", "recurringTodos"] as const) {
     const rows = changes[table];
     if (rows === undefined) continue;
     if (!Array.isArray(rows)) return `${table}: expected an array.`;
     if (rows.length > MAX_PER_TABLE)
       return `${table}: too many records (${rows.length} > ${MAX_PER_TABLE}).`;
     for (let i = 0; i < rows.length; i++) {
-      const r = rows[i] as Partial<BaseRecord> & { date?: unknown };
+      const r = rows[i] as Partial<BaseRecord> & {
+        date?: unknown;
+        endDate?: unknown;
+        recurrence?: unknown;
+        startDate?: unknown;
+      };
       const at = `${table}[${i}]`;
       if (typeof r.id !== "string" || !UUID_RE.test(r.id))
         return `${at}: id must be a uuid.`;
@@ -38,8 +44,18 @@ function validateChanges(
         return `${at}: createdAt/updatedAt must be numbers.`;
       if (typeof r.deleted !== "boolean")
         return `${at}: deleted must be a boolean.`;
-      if (table === "events" && (typeof r.date !== "string" || !r.date))
-        return `${at}: events require a date.`;
+      if (table === "events") {
+        if (typeof r.date !== "string" || !r.date)
+          return `${at}: events require a date.`;
+        if (r.recurrence !== undefined && r.recurrence !== null && !isValidRecurrenceRule(r.recurrence))
+          return `${at}: invalid recurrence rule.`;
+      }
+      if (table === "recurringTodos") {
+        if (typeof r.startDate !== "string" || !r.startDate)
+          return `${at}: recurringTodos require a startDate.`;
+        if (!isValidRecurrenceRule(r.recurrence))
+          return `${at}: recurringTodos require a valid recurrence rule.`;
+      }
     }
   }
   return null;
@@ -68,6 +84,7 @@ export async function POST(req: NextRequest) {
       events: changes.events ?? EMPTY_CHANGES.events,
       notes: changes.notes ?? EMPTY_CHANGES.notes,
       folders: changes.folders ?? EMPTY_CHANGES.folders,
+      recurringTodos: changes.recurringTodos ?? EMPTY_CHANGES.recurringTodos,
     });
     return NextResponse.json({ ok: true });
   } catch (e) {

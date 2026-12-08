@@ -36,7 +36,7 @@ export function WeekView({
   feeds: Map<string, FeedEntry[]>;
   today: string;
   onSlotClick: (dateISO: string, startMin: number) => void;
-  onEventClick: (eventId: string) => void;
+  onEventClick: (eventId: string, occurrenceDate?: string) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const nowMin = useMemo(() => {
@@ -97,22 +97,36 @@ export function WeekView({
                       iso === today && "bg-[var(--color-check-soft)]",
                     )}
                   >
-                    {allday.slice(0, 2).map((f) => (
-                      <span
-                        key={f.id}
-                        className={cn(
-                          "truncate rounded px-1 text-[0.68rem] leading-4",
-                          f.kind === "event"
-                            ? f.external
-                              ? "bg-[var(--color-exempt-soft)] font-medium text-[var(--color-exempt)]"
-                              : "bg-[var(--color-check-soft)] text-[var(--color-check)]"
-                            : "text-[var(--muted)]",
-                        )}
-                        title={feedTitle(f)}
-                      >
-                        {feedTitle(f)}
-                      </span>
-                    ))}
+                    {allday.slice(0, 2).map((f) => {
+                      const label = `${f.recurring ? "↻ " : ""}${feedTitle(f)}${f.span ? ` (${f.span.day}/${f.span.total})` : ""}`;
+                      const chipClass = cn(
+                        "truncate rounded px-1 text-left text-[0.68rem] leading-4",
+                        f.kind === "event"
+                          ? f.external
+                            ? "bg-[var(--color-exempt-soft)] font-medium text-[var(--color-exempt)]"
+                            : "bg-[var(--color-check-soft)] text-[var(--color-check)]"
+                          : "text-[var(--muted)]",
+                      );
+                      return f.kind === "event" ? (
+                        <button
+                          key={`${f.id}:${f.occurrenceDate ?? ""}`}
+                          type="button"
+                          onClick={() => onEventClick(f.id, f.occurrenceDate)}
+                          className={chipClass}
+                          title={label}
+                        >
+                          {label}
+                        </button>
+                      ) : (
+                        <span
+                          key={f.id}
+                          className={chipClass}
+                          title={label}
+                        >
+                          {label}
+                        </span>
+                      );
+                    })}
                     {allday.length > 2 && (
                       <span className="text-[0.68rem] leading-4 text-[var(--muted)]">
                         +{allday.length - 2}
@@ -166,14 +180,15 @@ export function WeekView({
                   {timed.map((f) => {
                     const ev = f.kind === "event" ? byId.get(f.id) : undefined;
                     if (!ev) return null;
-                    const start = ev.startMin ?? 0;
-                    const dur = Math.max(30, (ev.endMin ?? start + 60) - start);
+                    const start = f.startMin ?? ev.startMin ?? 0;
+                    const end = f.endMin ?? ev.endMin ?? start + 60;
+                    const dur = Math.max(30, end - start);
                     return (
                       <button
-                        key={ev.id}
+                        key={`${ev.id}:${f.occurrenceDate ?? ""}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onEventClick(ev.id);
+                          onEventClick(ev.id, f.occurrenceDate);
                         }}
                         className={cn(
                           "absolute inset-x-0.5 overflow-hidden rounded border px-1 py-0.5 text-left text-[0.68rem] leading-4",
@@ -195,7 +210,9 @@ export function WeekView({
                               : "text-[var(--color-check)]",
                           )}
                         >
+                          {f.recurring ? "↻ " : ""}
                           {feedTitle(f)}
+                          {f.span ? ` (${f.span.day}/${f.span.total})` : ""}
                         </span>
                         <span className="block truncate text-[var(--muted)]">
                           {f.time}

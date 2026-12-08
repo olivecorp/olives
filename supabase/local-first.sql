@@ -35,39 +35,68 @@ create table if not exists public.todos (
   blocker_text text,
   priority     text,                          -- 'high' | 'low' | 'external' | null
   sort_order   double precision not null default 0,
+  recurring_id uuid,
   created_at   bigint not null,
   updated_at   bigint not null,
   deleted      boolean not null default false,
   synced_at    timestamptz not null default now()
 );
--- The alters cover databases created before blocker_text/priority existed.
+-- The alters cover databases created before blocker_text/priority/recurring_id existed.
 alter table public.todos add column if not exists blocker_text text;
 alter table public.todos add column if not exists priority text;
+alter table public.todos add column if not exists recurring_id uuid;
 create index if not exists todos_user_synced_idx on public.todos(user_id, synced_at);
 
 -- ---------------------------------------------------------------------------
--- events: single-day calendar events. source/external_id future-proof the
--- table for Gmail / WhatsApp / Instagram importers (out of scope for now):
--- one row per (user, source, external id) is enforced below so importers get
--- server-side dedup for free.
+-- recurring_todos: recurring todo rules (materialized client-side into todos).
+-- ---------------------------------------------------------------------------
+create table if not exists public.recurring_todos (
+  id                  uuid primary key,
+  user_id             uuid not null references public.users(id) on delete cascade,
+  text                text not null default '',
+  priority            text,
+  blocker_text        text,
+  recurrence          jsonb not null,
+  start_date          date not null,
+  assign_date         boolean not null default true,
+  skip_if_open        boolean not null default true,
+  last_generated_date date,
+  paused              boolean not null default false,
+  created_at          bigint not null,
+  updated_at          bigint not null,
+  deleted             boolean not null default false,
+  synced_at           timestamptz not null default now()
+);
+create index if not exists recurring_todos_user_synced_idx
+  on public.recurring_todos(user_id, synced_at);
+
+-- ---------------------------------------------------------------------------
+-- events: single- or multi-day calendar events (with optional recurrence).
+-- source/external_id future-proof the table for importers.
 -- ---------------------------------------------------------------------------
 create table if not exists public.events (
-  id           uuid primary key,
-  user_id      uuid not null references public.users(id) on delete cascade,
-  title        text not null default '',
-  description  text not null default '',
-  date         date not null,
-  all_day      boolean not null default false,
-  start_min    integer,                    -- minutes from midnight, null when all_day
-  end_min      integer,
-  location     text,
-  source       text not null default 'manual',
-  external_id  text,
-  created_at   bigint not null,
-  updated_at   bigint not null,
-  deleted      boolean not null default false,
-  synced_at    timestamptz not null default now()
+  id             uuid primary key,
+  user_id        uuid not null references public.users(id) on delete cascade,
+  title          text not null default '',
+  description    text not null default '',
+  date           date not null,
+  end_date       date,
+  all_day        boolean not null default false,
+  start_min      integer,                    -- minutes from midnight, null when all_day
+  end_min        integer,
+  location       text,
+  source         text not null default 'manual',
+  external_id    text,
+  recurrence     jsonb,
+  excluded_dates jsonb not null default '[]'::jsonb,
+  created_at     bigint not null,
+  updated_at     bigint not null,
+  deleted        boolean not null default false,
+  synced_at      timestamptz not null default now()
 );
+alter table public.events add column if not exists end_date date;
+alter table public.events add column if not exists recurrence jsonb;
+alter table public.events add column if not exists excluded_dates jsonb not null default '[]'::jsonb;
 create index if not exists events_user_synced_idx on public.events(user_id, synced_at);
 create unique index if not exists events_source_external_idx
   on public.events(user_id, source, external_id) where external_id is not null;
@@ -120,10 +149,11 @@ create index if not exists notes_user_synced_idx on public.notes(user_id, synced
 -- to our own /api routes (service role, bypasses RLS); the public anon key
 -- must be able to do nothing. Locked down by default.
 -- ===========================================================================
-alter table public.todos   enable row level security;
-alter table public.events  enable row level security;
-alter table public.folders enable row level security;
-alter table public.notes   enable row level security;
+alter table public.todos           enable row level security;
+alter table public.recurring_todos enable row level security;
+alter table public.events          enable row level security;
+alter table public.folders         enable row level security;
+alter table public.notes           enable row level security;
 
 -- ---------------------------------------------------------------------------
 -- LWW push. One transaction; folders first (notes reference them), then the
@@ -133,12 +163,15 @@ alter table public.notes   enable row level security;
 -- The client-supplied userId is IGNORED — p_user_id (the session user) wins.
 -- JSON keys are camelCase, matching the client record shape exactly.
 -- ---------------------------------------------------------------------------
+drop function if exists public.sync_push_records(uuid, jsonb, jsonb, jsonb, jsonb);
+
 create or replace function public.sync_push_records(
-  p_user_id uuid,
-  p_todos   jsonb default '[]'::jsonb,
-  p_events  jsonb default '[]'::jsonb,
-  p_notes   jsonb default '[]'::jsonb,
-  p_folders jsonb default '[]'::jsonb
+  p_user_id         uuid,
+  p_todos           jsonb default '[]'::jsonb,
+  p_events          jsonb default '[]'::jsonb,
+  p_notes           jsonb default '[]'::jsonb,
+  p_folders         jsonb default '[]'::jsonb,
+  p_recurring_todos jsonb default '[]'::jsonb
 ) returns jsonb
 language plpgsql as $$
 declare r jsonb;
@@ -158,9 +191,41 @@ begin
       where excluded.updated_at > folders.updated_at;
   end loop;
 
+  for r in select * from jsonb_array_elements(p_recurring_todos) loop
+    insert into public.recurring_todos (
+      id, user_id, text, priority, blocker_text, recurrence, start_date,
+      assign_date, skip_if_open, last_generated_date, paused,
+      created_at, updated_at, deleted
+    )
+    values (
+      (r->>'id')::uuid, p_user_id, coalesce(r->>'text',''),
+      case when r->>'priority' in ('high','low','external') then r->>'priority' end,
+      nullif(r->>'blockerText',''),
+      coalesce(r->'recurrence', '{}'::jsonb),
+      (r->>'startDate')::date,
+      coalesce((r->>'assignDate')::boolean, true),
+      coalesce((r->>'skipIfOpen')::boolean, true),
+      nullif(r->>'lastGeneratedDate','')::date,
+      coalesce((r->>'paused')::boolean, false),
+      (r->>'createdAt')::bigint, (r->>'updatedAt')::bigint,
+      coalesce((r->>'deleted')::boolean, false)
+    )
+    on conflict (id) do update
+      set text = excluded.text, priority = excluded.priority,
+          blocker_text = excluded.blocker_text, recurrence = excluded.recurrence,
+          start_date = excluded.start_date, assign_date = excluded.assign_date,
+          skip_if_open = excluded.skip_if_open,
+          last_generated_date = excluded.last_generated_date,
+          paused = excluded.paused,
+          updated_at = excluded.updated_at, deleted = excluded.deleted,
+          synced_at = now()
+      where excluded.updated_at > recurring_todos.updated_at;
+  end loop;
+
   for r in select * from jsonb_array_elements(p_todos) loop
     insert into public.todos (id, user_id, text, completed, completed_at, date, blocker_id,
-                              blocker_text, priority, sort_order, created_at, updated_at, deleted)
+                              blocker_text, priority, sort_order, recurring_id,
+                              created_at, updated_at, deleted)
     values ((r->>'id')::uuid, p_user_id, coalesce(r->>'text',''),
             coalesce((r->>'completed')::boolean, false),
             (r->>'completedAt')::bigint,
@@ -169,6 +234,7 @@ begin
             nullif(r->>'blockerText',''),
             case when r->>'priority' in ('high','low','external') then r->>'priority' end,
             coalesce((r->>'sortOrder')::double precision, 0),
+            nullif(r->>'recurringId','')::uuid,
             (r->>'createdAt')::bigint, (r->>'updatedAt')::bigint,
             coalesce((r->>'deleted')::boolean, false))
     on conflict (id) do update
@@ -180,32 +246,43 @@ begin
           -- blocker, while a push that DOES carry the key may null it out.
           blocker_text = case when r ? 'blockerText'
                               then excluded.blocker_text else todos.blocker_text end,
-          -- Same guard for priority (pre-priority clients).
+          -- Same guard for priority / recurringId.
           priority = case when r ? 'priority'
                            then excluded.priority else todos.priority end,
+          recurring_id = case when r ? 'recurringId'
+                              then excluded.recurring_id else todos.recurring_id end,
           updated_at = excluded.updated_at, deleted = excluded.deleted,
           synced_at = now()
       where excluded.updated_at > todos.updated_at;
   end loop;
 
   for r in select * from jsonb_array_elements(p_events) loop
-    insert into public.events (id, user_id, title, description, date, all_day, start_min,
-                               end_min, location, source, external_id,
-                               created_at, updated_at, deleted)
+    insert into public.events (id, user_id, title, description, date, end_date, all_day,
+                               start_min, end_min, location, source, external_id,
+                               recurrence, excluded_dates, created_at, updated_at, deleted)
     values ((r->>'id')::uuid, p_user_id, coalesce(r->>'title',''), coalesce(r->>'description',''),
             nullif(r->>'date','')::date,
+            nullif(r->>'endDate','')::date,
             coalesce((r->>'allDay')::boolean, false),
             (r->>'startMin')::int, (r->>'endMin')::int,
             nullif(r->>'location',''),
             coalesce(r->>'source','manual'), nullif(r->>'externalId',''),
+            case when r->'recurrence' is null or r->'recurrence' = 'null'::jsonb
+                 then null else r->'recurrence' end,
+            coalesce(r->'excludedDates', '[]'::jsonb),
             (r->>'createdAt')::bigint, (r->>'updatedAt')::bigint,
             coalesce((r->>'deleted')::boolean, false))
     on conflict (id) do update
       set title = excluded.title, description = excluded.description,
-          date = excluded.date, all_day = excluded.all_day,
+          date = excluded.date,
+          end_date = case when r ? 'endDate' then excluded.end_date else events.end_date end,
+          all_day = excluded.all_day,
           start_min = excluded.start_min, end_min = excluded.end_min,
           location = excluded.location, source = excluded.source,
           external_id = excluded.external_id,
+          recurrence = case when r ? 'recurrence' then excluded.recurrence else events.recurrence end,
+          excluded_dates = case when r ? 'excludedDates'
+                                then excluded.excluded_dates else events.excluded_dates end,
           updated_at = excluded.updated_at, deleted = excluded.deleted,
           synced_at = now()
       where excluded.updated_at > events.updated_at;
@@ -234,5 +311,5 @@ end $$;
 
 -- PostgREST exposes public functions to the anon role by default. Lock it
 -- down (the browser only ever calls /api/sync/* via the service role).
-revoke execute on function public.sync_push_records(uuid, jsonb, jsonb, jsonb, jsonb)
+revoke execute on function public.sync_push_records(uuid, jsonb, jsonb, jsonb, jsonb, jsonb)
   from anon, authenticated;

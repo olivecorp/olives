@@ -77,16 +77,27 @@ export function MonthGrid({
                     added via the external API. */}
                 {events.slice(0, 3).map((e) => (
                   <span
-                    key={e.id}
-                    title={feedTitle(e)}
+                    key={`${e.id}:${e.occurrenceDate ?? ""}`}
+                    title={
+                      e.span
+                        ? `${feedTitle(e)} (Day ${e.span.day}/${e.span.total})`
+                        : feedTitle(e)
+                    }
                     className={cn(
                       "truncate text-[0.6rem] font-semibold leading-[0.95rem] sm:text-[0.65rem] sm:leading-4",
+                      e.span && "rounded px-0.5",
                       e.external
-                        ? "text-[var(--color-exempt)]"
-                        : "text-[var(--color-check)]",
+                        ? e.span
+                          ? "bg-[var(--color-exempt-soft)] text-[var(--color-exempt)]"
+                          : "text-[var(--color-exempt)]"
+                        : e.span
+                          ? "bg-[var(--color-check-soft)] text-[var(--color-check)]"
+                          : "text-[var(--color-check)]",
                     )}
                   >
-                    {e.time ?? "all day"}
+                    {e.span
+                      ? `${e.span.day}/${e.span.total} ${feedTitle(e)}`
+                      : `${e.recurring ? "↻ " : ""}${e.time ?? "all day"}`}
                   </span>
                 ))}
                 {events.length > 3 && (

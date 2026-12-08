@@ -10,6 +10,8 @@
 //   dates      — local "YYYY-MM-DD" strings (lib/utils.ts toISODate)
 //   times      — minutes from midnight (no timezone serialization anywhere)
 
+import type { RecurrenceRule } from "../recurrence";
+
 export interface BaseRecord {
   id: string;
   userId: string;
@@ -41,12 +43,32 @@ export interface TodoRecord extends BaseRecord {
    *  priority, blocker, done) reset it to 0. Section-scoped: numbers from
    *  one section mean nothing in another. */
   sortOrder: number;
+  /** RecurringTodoRecord.id if this todo was spawned from a recurring rule. */
+  recurringId?: string | null;
+}
+
+export interface RecurringTodoRecord extends BaseRecord {
+  text: string;
+  priority: "high" | "low" | "external" | null;
+  blockerText: string | null;
+  recurrence: RecurrenceRule;
+  /** First date ("YYYY-MM-DD") the rule is active from. */
+  startDate: string;
+  /** If true, spawned todos get `date = occurrenceDate`; if false, `date = null`. */
+  assignDate: boolean;
+  /** If true, skip adding when an open todo from this rule (or same text) exists. */
+  skipIfOpen: boolean;
+  /** Latest occurrence date ("YYYY-MM-DD") already generated. */
+  lastGeneratedDate: string | null;
+  paused: boolean;
 }
 
 export interface EventRecord extends BaseRecord {
   title: string;
   description: string;
-  date: string; // "YYYY-MM-DD" (single-day events)
+  date: string; // "YYYY-MM-DD" (start date)
+  /** Inclusive end date ("YYYY-MM-DD") for multi-day events; null = single-day. */
+  endDate?: string | null;
   allDay: boolean;
   startMin: number | null; // 0–1439; null when allDay
   endMin: number | null;
@@ -55,6 +77,10 @@ export interface EventRecord extends BaseRecord {
   source: string;
   /** Dedup key from the external system (null for manual events). */
   externalId: string | null;
+  /** Optional recurrence schedule for repeating events. */
+  recurrence?: RecurrenceRule | null;
+  /** Occurrence start dates ("YYYY-MM-DD") skipped from a recurring series. */
+  excludedDates?: string[];
 }
 
 export interface FolderRecord extends BaseRecord {
@@ -82,9 +108,14 @@ export interface NoteRecord extends BaseRecord {
   sortOrder: number;
 }
 
-export type TableName = "todos" | "events" | "notes" | "folders";
+export type TableName = "todos" | "events" | "notes" | "folders" | "recurringTodos";
 
-export type AnyRecord = TodoRecord | EventRecord | NoteRecord | FolderRecord;
+export type AnyRecord =
+  | TodoRecord
+  | EventRecord
+  | NoteRecord
+  | FolderRecord
+  | RecurringTodoRecord;
 
 /** Body of POST /api/sync/push (one batch of current row states). */
 export interface SyncChanges {
@@ -92,6 +123,7 @@ export interface SyncChanges {
   events: EventRecord[];
   notes: NoteRecord[];
   folders: FolderRecord[];
+  recurringTodos: RecurringTodoRecord[];
 }
 
 /** Body of GET /api/sync/pull. */
@@ -101,6 +133,7 @@ export interface SyncPullResponse {
   events: EventRecord[];
   notes: NoteRecord[];
   folders: FolderRecord[];
+  recurringTodos: RecurringTodoRecord[];
 }
 
 export const EMPTY_CHANGES: SyncChanges = {
@@ -108,6 +141,7 @@ export const EMPTY_CHANGES: SyncChanges = {
   events: [],
   notes: [],
   folders: [],
+  recurringTodos: [],
 };
 
 /** Outbox row: one per dirty record. id = `${table}:${recordId}` so repeated

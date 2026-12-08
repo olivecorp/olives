@@ -7,6 +7,7 @@ export interface EventInput {
   title: string;
   description: string;
   date: string;
+  endDate: string | null;
   allDay: boolean;
   startMin: number | null;
   endMin: number | null;
@@ -26,6 +27,15 @@ export function parseEvent(
     return { error: "title is required (1–500 characters)." };
   if (typeof body.date !== "string" || !isValidISODate(body.date))
     return { error: "date is required and must be a valid YYYY-MM-DD." };
+
+  let endDate: string | null = null;
+  if (body.endDate != null) {
+    if (typeof body.endDate !== "string" || !isValidISODate(body.endDate))
+      return { error: "endDate must be a valid YYYY-MM-DD." };
+    if (body.endDate < body.date)
+      return { error: "endDate must be on or after date." };
+    if (body.endDate > body.date) endDate = body.endDate;
+  }
 
   // description is NOT NULL in the schema — default to "" like the UI does.
   let description = "";
@@ -93,6 +103,7 @@ export function parseEvent(
       title,
       description,
       date: body.date,
+      endDate,
       allDay,
       startMin: allDay ? null : startMin,
       endMin: allDay ? null : endMin,

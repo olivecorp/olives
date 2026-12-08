@@ -14,6 +14,7 @@ import type {
   EventRecord,
   FolderRecord,
   NoteRecord,
+  RecurringTodoRecord,
   TodoRecord,
 } from "./types";
 
@@ -52,6 +53,19 @@ export function useFolders(userId: string | null): FolderRecord[] | undefined {
     if (!userId) return [];
     const rows = await getDb().folders.where("userId").equals(userId).toArray();
     return rows.filter((f) => !f.deleted);
+  }, [userId]);
+}
+
+export function useRecurringTodos(
+  userId: string | null,
+): RecurringTodoRecord[] | undefined {
+  return useLiveQuery(async () => {
+    if (!userId) return [];
+    const rows = await getDb().recurringTodos
+      .where("userId")
+      .equals(userId)
+      .toArray();
+    return rows.filter((r) => !r.deleted);
   }, [userId]);
 }
 

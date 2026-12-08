@@ -14,10 +14,17 @@ import type {
 } from "./types";
 import type {
   EventRecord,
+  RecurringTodoRecord,
   SyncChanges,
   SyncPullResponse,
   TodoRecord,
 } from "./local/types";
+import {
+  addDaysISO,
+  latestOccurrenceOnOrBefore,
+  matchesRecurrence,
+  type RecurrenceRule,
+} from "./recurrence";
 
 let _client: SupabaseClient | null = null;
 
@@ -567,49 +574,134 @@ export async function deleteReminderLogOlderThanDays(
 }
 
 /** The user's open dated todos for one local date (for the morning summary).
- * `texts` holds the first 3 by sort order; `count` is the total. */
+ * `texts` holds the first 3 by sort order; `count` is the total. Includes due
+ * recurring todo rules that haven't been materialized client-side yet today. */
 export async function getReminderTodos(
   userId: string,
   dateISO: string,
 ): Promise<{ count: number; texts: string[] }> {
-  const { data, count, error } = await admin()
-    .from("todos")
-    .select("text", { count: "exact" })
-    .eq("user_id", userId)
-    .eq("date", dateISO)
-    .eq("deleted", false)
-    .eq("completed", false)
-    .order("sort_order")
-    .limit(3);
-  if (error) throw error;
-  return { count: count ?? 0, texts: (data ?? []).map((r) => r.text as string) };
+  const [datedRes, openRes, rulesRes] = await Promise.all([
+    admin()
+      .from("todos")
+      .select("id, text, recurring_id", { count: "exact" })
+      .eq("user_id", userId)
+      .eq("date", dateISO)
+      .eq("deleted", false)
+      .eq("completed", false)
+      .order("sort_order"),
+    admin()
+      .from("todos")
+      .select("text, recurring_id")
+      .eq("user_id", userId)
+      .eq("deleted", false)
+      .eq("completed", false),
+    admin()
+      .from("recurring_todos")
+      .select("id, text, recurrence, start_date, assign_date, skip_if_open, last_generated_date")
+      .eq("user_id", userId)
+      .eq("deleted", false)
+      .eq("paused", false)
+      .eq("assign_date", true),
+  ]);
+  if (datedRes.error) throw datedRes.error;
+  if (openRes.error) throw openRes.error;
+  if (rulesRes.error) throw rulesRes.error;
+
+  const texts = (datedRes.data ?? []).map((r) => r.text as string);
+  let count = datedRes.count ?? texts.length;
+
+  const openRecurringIds = new Set<string>();
+  const openTexts = new Set<string>();
+  for (const t of openRes.data ?? []) {
+    if (t.recurring_id) openRecurringIds.add(t.recurring_id as string);
+    const norm = ((t.text as string) || "").trim().toLowerCase();
+    if (norm) openTexts.add(norm);
+  }
+
+  for (const r of rulesRes.data ?? []) {
+    const rule = r.recurrence as RecurrenceRule | null;
+    if (!rule) continue;
+    const minDate = r.last_generated_date
+      ? addDaysISO(r.last_generated_date as string, 1)
+      : (r.start_date as string);
+    const occ = latestOccurrenceOnOrBefore(
+      rule,
+      r.start_date as string,
+      dateISO,
+      minDate,
+    );
+    if (occ !== dateISO) continue;
+    const norm = ((r.text as string) || "").trim().toLowerCase();
+    if (
+      r.skip_if_open &&
+      (openRecurringIds.has(r.id as string) || (norm && openTexts.has(norm)))
+    ) {
+      continue;
+    }
+    count++;
+    if (texts.length < 3) texts.push(r.text as string);
+  }
+
+  return { count, texts: texts.slice(0, 3) };
 }
 
 /** One reminder-eligible event row (local-first events table, server mirror). */
 export interface ReminderEventRow {
   id: string;
-  date: string; // YYYY-MM-DD, the event's own local date
+  date: string; // YYYY-MM-DD, the occurrence's local start date
   title: string;
   all_day: boolean;
   start_min: number | null;
   location: string | null;
 }
 
-/** The user's events for the given local dates (deleted rows filtered out).
- * With a 1-day offset a reminder is due the day BEFORE its event, so callers
- * pass [today, tomorrow] and tell the days apart via each row's `date`. */
+/** The user's events occurring on the given local dates (deleted rows filtered
+ * out). Includes recurring events whose start date matches any date in
+ * `datesISO` (and wasn't excluded). */
 export async function getReminderEvents(
   userId: string,
   datesISO: string[],
 ): Promise<ReminderEventRow[]> {
-  const { data, error } = await admin()
-    .from("events")
-    .select("id, date, title, all_day, start_min, location")
-    .eq("user_id", userId)
-    .in("date", datesISO)
-    .eq("deleted", false);
-  if (error) throw error;
-  return (data ?? []) as ReminderEventRow[];
+  const [singleRes, recurRes] = await Promise.all([
+    admin()
+      .from("events")
+      .select("id, date, title, all_day, start_min, location")
+      .eq("user_id", userId)
+      .in("date", datesISO)
+      .is("recurrence", null)
+      .eq("deleted", false),
+    admin()
+      .from("events")
+      .select("id, date, title, all_day, start_min, location, recurrence, excluded_dates")
+      .eq("user_id", userId)
+      .not("recurrence", "is", null)
+      .eq("deleted", false),
+  ]);
+  if (singleRes.error) throw singleRes.error;
+  if (recurRes.error) throw recurRes.error;
+
+  const out: ReminderEventRow[] = (singleRes.data ?? []) as ReminderEventRow[];
+  for (const row of recurRes.data ?? []) {
+    const rule = row.recurrence as RecurrenceRule | null;
+    if (!rule) continue;
+    const excluded = new Set(
+      Array.isArray(row.excluded_dates) ? (row.excluded_dates as string[]) : [],
+    );
+    for (const d of datesISO) {
+      if (excluded.has(d)) continue;
+      if (matchesRecurrence(rule, row.date as string, d)) {
+        out.push({
+          id: row.id as string,
+          date: d,
+          title: row.title as string,
+          all_day: row.all_day as boolean,
+          start_min: row.start_min as number | null,
+          location: row.location as string | null,
+        });
+      }
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -632,6 +724,7 @@ export async function pushLocalRecords(
     p_events: changes.events,
     p_notes: changes.notes,
     p_folders: changes.folders,
+    p_recurring_todos: changes.recurringTodos,
   });
   if (error) throw error;
 }
@@ -649,7 +742,7 @@ export async function pullLocalRecords(
   limit = 500,
 ): Promise<SyncPullResponse> {
   const since = new Date(sinceMs).toISOString();
-  const [todos, events, notes, folders] = await Promise.all([
+  const [todos, events, notes, folders, recurringTodos] = await Promise.all([
     admin().from("todos").select("*").eq("user_id", userId)
       .gt("synced_at", since).order("synced_at").limit(limit),
     admin().from("events").select("*").eq("user_id", userId)
@@ -658,11 +751,14 @@ export async function pullLocalRecords(
       .gt("synced_at", since).order("synced_at").limit(limit),
     admin().from("folders").select("*").eq("user_id", userId)
       .gt("synced_at", since).order("synced_at").limit(limit),
+    admin().from("recurring_todos").select("*").eq("user_id", userId)
+      .gt("synced_at", since).order("synced_at").limit(limit),
   ]);
   if (todos.error) throw todos.error;
   if (events.error) throw events.error;
   if (notes.error) throw notes.error;
   if (folders.error) throw folders.error;
+  if (recurringTodos.error) throw recurringTodos.error;
 
   return {
     cursor: Date.now() - 2000,
@@ -690,6 +786,7 @@ export async function pullLocalRecords(
       updatedAt: row.updated_at,
       deleted: row.deleted,
     })),
+    recurringTodos: (recurringTodos.data ?? []).map(mapRecurringTodoRow),
   };
 }
 
@@ -711,6 +808,26 @@ function mapTodoRow(row: TodoRow): TodoRecord {
     blockerText: row.blocker_text,
     priority: row.priority ?? null,
     sortOrder: row.sort_order,
+    recurringId: row.recurring_id ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deleted: row.deleted,
+  };
+}
+
+function mapRecurringTodoRow(row: RecurringTodoRow): RecurringTodoRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    text: row.text,
+    priority: row.priority ?? null,
+    blockerText: row.blocker_text ?? null,
+    recurrence: row.recurrence,
+    startDate: row.start_date,
+    assignDate: row.assign_date,
+    skipIfOpen: row.skip_if_open,
+    lastGeneratedDate: row.last_generated_date ?? null,
+    paused: row.paused,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deleted: row.deleted,
@@ -724,12 +841,15 @@ function mapEventRow(row: EventRow): EventRecord {
     title: row.title,
     description: row.description,
     date: row.date,
+    endDate: row.end_date ?? null,
     allDay: row.all_day,
     startMin: row.start_min,
     endMin: row.end_min,
     location: row.location,
     source: row.source,
     externalId: row.external_id,
+    recurrence: row.recurrence ?? null,
+    excludedDates: Array.isArray(row.excluded_dates) ? row.excluded_dates : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deleted: row.deleted,
@@ -902,6 +1022,7 @@ export async function insertApiEvent(
     title: string;
     description: string;
     date: string;
+    endDate?: string | null;
     allDay: boolean;
     startMin: number | null;
     endMin: number | null;
@@ -919,6 +1040,7 @@ export async function insertApiEvent(
       title: input.title,
       description: input.description,
       date: input.date,
+      end_date: input.endDate ?? null,
       all_day: input.allDay,
       start_min: input.startMin,
       end_min: input.endMin,
@@ -956,12 +1078,22 @@ interface TodoRow {
   id: string; user_id: string; text: string; completed: boolean;
   completed_at: number | null; date: string | null; blocker_id: string | null;
   blocker_text: string | null; priority: "high" | "low" | "external" | null;
-  sort_order: number; created_at: number; updated_at: number; deleted: boolean;
+  sort_order: number; recurring_id: string | null;
+  created_at: number; updated_at: number; deleted: boolean;
+}
+interface RecurringTodoRow {
+  id: string; user_id: string; text: string;
+  priority: "high" | "low" | "external" | null; blocker_text: string | null;
+  recurrence: RecurrenceRule; start_date: string; assign_date: boolean;
+  skip_if_open: boolean; last_generated_date: string | null; paused: boolean;
+  created_at: number; updated_at: number; deleted: boolean;
 }
 interface EventRow {
   id: string; user_id: string; title: string; description: string;
-  date: string; all_day: boolean; start_min: number | null; end_min: number | null;
+  date: string; end_date: string | null; all_day: boolean;
+  start_min: number | null; end_min: number | null;
   location: string | null; source: string; external_id: string | null;
+  recurrence: RecurrenceRule | null; excluded_dates: string[] | null;
   created_at: number; updated_at: number; deleted: boolean;
 }
 interface NoteRow {

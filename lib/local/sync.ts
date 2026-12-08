@@ -1,5 +1,7 @@
 import { getDb, type ProductivityDb } from "./db";
 import { fetchRetry } from "./http";
+import { materializeRecurringTodos } from "./recurring";
+import { readLocalUserId } from "./user-id";
 import type { BaseRecord, SyncChanges, SyncPullResponse, TableName } from "./types";
 
 /**
@@ -124,19 +126,22 @@ async function buildBatch(
     events: [],
     notes: [],
     folders: [],
+    recurringTodos: [],
   };
   for (const e of entries) ids[e.table].push(e.recordId);
-  const [todos, events, notes, folders] = await Promise.all([
+  const [todos, events, notes, folders, recurringTodos] = await Promise.all([
     db.todos.bulkGet(ids.todos),
     db.events.bulkGet(ids.events),
     db.notes.bulkGet(ids.notes),
     db.folders.bulkGet(ids.folders),
+    db.recurringTodos.bulkGet(ids.recurringTodos),
   ]);
   return {
     todos: todos.filter(Boolean) as SyncChanges["todos"],
     events: events.filter(Boolean) as SyncChanges["events"],
     notes: notes.filter(Boolean) as SyncChanges["notes"],
     folders: folders.filter(Boolean) as SyncChanges["folders"],
+    recurringTodos: recurringTodos.filter(Boolean) as SyncChanges["recurringTodos"],
   };
 }
 
@@ -174,9 +179,12 @@ export async function pullOnce(): Promise<void> {
         data.todos.length >= PULL_PAGE ||
         data.events.length >= PULL_PAGE ||
         data.notes.length >= PULL_PAGE ||
-        data.folders.length >= PULL_PAGE;
+        data.folders.length >= PULL_PAGE ||
+        (data.recurringTodos?.length ?? 0) >= PULL_PAGE;
       if (!full) break;
     }
+    const uid = readLocalUserId();
+    if (uid) void materializeRecurringTodos(uid);
     lastError = null;
   } catch (e) {
     // Pull failures are quiet: local data stays usable; the next trigger
@@ -198,6 +206,11 @@ async function mergeRemote(db: ProductivityDb, data: SyncPullResponse) {
   await mergeTable(db, "events", data.events as BaseRecord[]);
   await mergeTable(db, "notes", data.notes as BaseRecord[]);
   await mergeTable(db, "folders", data.folders as BaseRecord[]);
+  await mergeTable(
+    db,
+    "recurringTodos",
+    (data.recurringTodos ?? []) as BaseRecord[],
+  );
 }
 
 async function mergeTable(

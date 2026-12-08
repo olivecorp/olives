@@ -10,6 +10,7 @@ import {
   Italic,
   List,
   ListOrdered,
+  ListTodo,
   Quote,
   Redo2,
   Table as TableIcon,
@@ -111,6 +112,9 @@ export function EditorToolbar({ editor }: { editor: Editor | null }) {
       )}
       {btn(editor.isActive("orderedList"), "ol", "Numbered list", <ListOrdered className="h-4 w-4" />, () =>
         chain().toggleOrderedList().run(),
+      )}
+      {btn(editor.isActive("taskList"), "tl", "Checklist", <ListTodo className="h-4 w-4" />, () =>
+        chain().toggleTaskList().run(),
       )}
       {btn(editor.isActive("blockquote"), "q", "Quote", <Quote className="h-4 w-4" />, () =>
         chain().toggleBlockquote().run(),

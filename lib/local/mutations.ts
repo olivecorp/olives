@@ -1,3 +1,4 @@
+import { addDaysISO, type RecurrenceRule } from "../recurrence";
 import { getDb } from "./db";
 import { newId, nowMs } from "./id";
 import { wouldCreateCycle } from "./graph";
@@ -6,6 +7,7 @@ import type {
   EventRecord,
   FolderRecord,
   NoteRecord,
+  RecurringTodoRecord,
   TableName,
   TodoRecord,
 } from "./types";
@@ -55,6 +57,7 @@ export async function createTodo(
     blockerId?: string | null;
     blockerText?: string | null;
     priority?: "high" | "low" | "external" | null;
+    recurringId?: string | null;
   },
 ): Promise<string> {
   const db = getDb();
@@ -73,6 +76,7 @@ export async function createTodo(
     blockerText: input.blockerText ?? null,
     priority: input.priority ?? null,
     sortOrder: 0,
+    ...(input.recurringId ? { recurringId: input.recurringId } : {}),
     createdAt: now,
     updatedAt: now,
     deleted: false,
@@ -88,7 +92,7 @@ export async function createTodo(
 export type TodoPatch = Partial<
   Pick<
     TodoRecord,
-    "text" | "date" | "blockerId" | "blockerText" | "priority" | "sortOrder"
+    "text" | "date" | "blockerId" | "blockerText" | "priority" | "sortOrder" | "recurringId"
   >
 >;
 
@@ -203,11 +207,14 @@ export async function deleteTodos(ids: string[]): Promise<void> {
 export type EventInput = {
   title: string;
   date: string; // YYYY-MM-DD
+  endDate?: string | null;
   allDay: boolean;
   startMin?: number | null;
   endMin?: number | null;
   location?: string | null;
   description?: string;
+  recurrence?: RecurrenceRule | null;
+  excludedDates?: string[];
 };
 
 export async function createEvent(
@@ -217,18 +224,23 @@ export async function createEvent(
   const db = getDb();
   const id = newId();
   const now = nowMs();
+  const endDate =
+    input.endDate && input.endDate > input.date ? input.endDate : null;
   const record: EventRecord = {
     id,
     userId,
     title: input.title,
     description: input.description ?? "",
     date: input.date,
+    endDate,
     allDay: input.allDay,
     startMin: input.allDay ? null : (input.startMin ?? null),
     endMin: input.allDay ? null : (input.endMin ?? null),
     location: input.location ?? null,
     source: "manual",
     externalId: null,
+    recurrence: input.recurrence ?? null,
+    excludedDates: input.excludedDates ?? [],
     createdAt: now,
     updatedAt: now,
     deleted: false,
@@ -244,7 +256,16 @@ export async function createEvent(
 export type EventPatch = Partial<
   Pick<
     EventRecord,
-    "title" | "description" | "date" | "allDay" | "startMin" | "endMin" | "location"
+    | "title"
+    | "description"
+    | "date"
+    | "endDate"
+    | "allDay"
+    | "startMin"
+    | "endMin"
+    | "location"
+    | "recurrence"
+    | "excludedDates"
   >
 >;
 
@@ -253,7 +274,35 @@ export async function updateEvent(id: string, patch: EventPatch): Promise<void> 
   await db.transaction("rw", db.events, db.outbox, async () => {
     const cur = await db.events.get(id);
     if (!cur || cur.deleted) return;
-    await db.events.put({ ...cur, ...patch, updatedAt: nowMs() });
+    const nextDate = patch.date ?? cur.date;
+    const rawEnd = patch.endDate !== undefined ? patch.endDate : (cur.endDate ?? null);
+    const nextEnd = rawEnd && rawEnd > nextDate ? rawEnd : null;
+    await db.events.put({
+      ...cur,
+      ...patch,
+      endDate: nextEnd,
+      updatedAt: nowMs(),
+    });
+    await queue(db, "events", id);
+  });
+  schedulePush();
+}
+
+export async function skipEventOccurrence(
+  id: string,
+  occurrenceDate: string,
+): Promise<void> {
+  const db = getDb();
+  await db.transaction("rw", db.events, db.outbox, async () => {
+    const cur = await db.events.get(id);
+    if (!cur || cur.deleted) return;
+    const existing = cur.excludedDates ?? [];
+    if (existing.includes(occurrenceDate)) return;
+    await db.events.put({
+      ...cur,
+      excludedDates: [...existing, occurrenceDate],
+      updatedAt: nowMs(),
+    });
     await queue(db, "events", id);
   });
   schedulePush();
@@ -278,18 +327,16 @@ export async function duplicateEvent(id: string): Promise<string | null> {
   if (!src || src.deleted) return null;
   const newId_ = newId();
   const now = nowMs();
-  const nextDate = new Date(
-    Number(src.date.slice(0, 4)),
-    Number(src.date.slice(5, 7)) - 1,
-    Number(src.date.slice(8, 10)) + 1,
-  );
-  const yyyy = nextDate.getFullYear();
-  const mm = String(nextDate.getMonth() + 1).padStart(2, "0");
-  const dd = String(nextDate.getDate()).padStart(2, "0");
+  const nextDate = addDaysISO(src.date, 1);
+  const nextEndDate =
+    src.endDate && src.endDate > src.date ? addDaysISO(src.endDate, 1) : null;
   const copy: EventRecord = {
     ...src,
     id: newId_,
-    date: `${yyyy}-${mm}-${dd}`,
+    date: nextDate,
+    endDate: nextEndDate,
+    recurrence: null,
+    excludedDates: [],
     // The duplicate is a user-made event — reset the importer fields. A copy
     // that kept them would collide with the original on
     // events_source_external_idx (same user, source, external id) and fail
@@ -489,4 +536,105 @@ export async function duplicateNote(id: string): Promise<string | null> {
   });
   schedulePush();
   return copyId;
+}
+
+// ---------------------------------------------------------------------------
+// Recurring todos
+// ---------------------------------------------------------------------------
+
+export async function createRecurringTodo(
+  userId: string,
+  input: {
+    text: string;
+    priority?: "high" | "low" | "external" | null;
+    blockerText?: string | null;
+    recurrence: RecurrenceRule;
+    startDate: string;
+    assignDate?: boolean;
+    skipIfOpen?: boolean;
+    lastGeneratedDate?: string | null;
+    paused?: boolean;
+    /** Optional existing todo id to link to this newly created rule. */
+    linkTodoId?: string;
+  },
+): Promise<string> {
+  const db = getDb();
+  const id = newId();
+  const now = nowMs();
+  const record: RecurringTodoRecord = {
+    id,
+    userId,
+    text: input.text,
+    priority: input.priority ?? null,
+    blockerText: input.blockerText ?? null,
+    recurrence: input.recurrence,
+    startDate: input.startDate,
+    assignDate: input.assignDate ?? true,
+    skipIfOpen: input.skipIfOpen ?? true,
+    lastGeneratedDate: input.lastGeneratedDate ?? null,
+    paused: input.paused ?? false,
+    createdAt: now,
+    updatedAt: now,
+    deleted: false,
+  };
+  await db.transaction(
+    "rw",
+    db.recurringTodos,
+    db.todos,
+    db.outbox,
+    async () => {
+      await db.recurringTodos.put(record);
+      await queue(db, "recurringTodos", id);
+      if (input.linkTodoId) {
+        const todo = await db.todos.get(input.linkTodoId);
+        if (todo && !todo.deleted) {
+          await db.todos.put({ ...todo, recurringId: id, updatedAt: now });
+          await queue(db, "todos", todo.id);
+        }
+      }
+    },
+  );
+  schedulePush();
+  return id;
+}
+
+export type RecurringTodoPatch = Partial<
+  Pick<
+    RecurringTodoRecord,
+    | "text"
+    | "priority"
+    | "blockerText"
+    | "recurrence"
+    | "startDate"
+    | "assignDate"
+    | "skipIfOpen"
+    | "lastGeneratedDate"
+    | "paused"
+  >
+>;
+
+export async function updateRecurringTodo(
+  id: string,
+  patch: RecurringTodoPatch,
+): Promise<void> {
+  const db = getDb();
+  await db.transaction("rw", db.recurringTodos, db.outbox, async () => {
+    const cur = await db.recurringTodos.get(id);
+    if (!cur || cur.deleted) return;
+    await db.recurringTodos.put({ ...cur, ...patch, updatedAt: nowMs() });
+    await queue(db, "recurringTodos", id);
+  });
+  schedulePush();
+}
+
+export async function deleteRecurringTodo(id: string): Promise<void> {
+  const db = getDb();
+  const now = nowMs();
+  await db.transaction("rw", db.recurringTodos, db.outbox, async () => {
+    const cur = await db.recurringTodos.get(id);
+    if (!cur) return;
+    await db.recurringTodos.put({ ...cur, deleted: true, updatedAt: now });
+    await queue(db, "recurringTodos", id);
+  });
+  schedulePush();
 }
