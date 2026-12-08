@@ -4,7 +4,11 @@ import { useEffect, useMemo, useRef } from "react";
 import { format, parseISO } from "date-fns";
 import { cn } from "@/lib/utils";
 import type { EventRecord } from "@/lib/local/types";
-import { feedTitle, type FeedEntry } from "@/lib/local/unified";
+import {
+  buildMultiDayBars,
+  feedTitle,
+  type FeedEntry,
+} from "@/lib/local/unified";
 
 const HOUR_H = 48; // px per hour row — 24h totals 1152px, scrolled container
 
@@ -56,6 +60,13 @@ export function WeekView({
     [events],
   );
 
+  // Multi-day events render as one solid bar spanning their days in the
+  // all-day band below — not as per-day chips/blocks.
+  const bars = useMemo(
+    () => buildMultiDayBars(days, events),
+    [days, events],
+  );
+
   return (
     <div>
       <div
@@ -88,7 +99,9 @@ export function WeekView({
                 all day
               </div>
               {days.map((iso) => {
-                const allday = (feeds.get(iso) ?? []).filter((f) => f.allDay);
+                const allday = (feeds.get(iso) ?? []).filter(
+                  (f) => f.allDay && !f.span,
+                );
                 return (
                   <div
                     key={iso}
@@ -98,7 +111,7 @@ export function WeekView({
                     )}
                   >
                     {allday.slice(0, 2).map((f) => {
-                      const label = `${f.recurring ? "↻ " : ""}${feedTitle(f)}${f.span ? ` (${f.span.day}/${f.span.total})` : ""}`;
+                      const label = `${f.recurring ? "↻ " : ""}${feedTitle(f)}`;
                       const chipClass = cn(
                         "truncate rounded px-1 text-left text-[0.68rem] leading-4",
                         f.kind === "event"
@@ -136,6 +149,40 @@ export function WeekView({
                 );
               })}
             </div>
+
+            {/* Multi-day bars — one solid chip spanning its days (lanes stack
+                when events overlap), instead of a chip per day. */}
+            {bars.bars.length > 0 && (
+              <div className="grid grid-cols-[3rem_repeat(7,minmax(0,1fr))] border-t border-[var(--border)] bg-[var(--card)] py-0.5">
+                <div
+                  style={{ gridRow: `1 / span ${bars.laneCount}` }}
+                  className="border-r border-[var(--border)]"
+                />
+                {bars.bars.map((b) => {
+                  const label = `${b.recurring ? "↻ " : ""}${b.external ? `EXTERNAL: ${b.title}` : b.title}`;
+                  return (
+                    <button
+                      key={b.key}
+                      type="button"
+                      onClick={() => onEventClick(b.id, b.occurrenceDate)}
+                      title={`${label} — ${format(parseISO(b.startISO), "d MMM")} → ${format(parseISO(b.endISO), "d MMM")}${b.time ? ` ${b.time}` : ""}`}
+                      style={{
+                        gridColumn: `${b.startCol + 2} / span ${b.spanCols}`,
+                        gridRow: b.lane + 1,
+                      }}
+                      className={cn(
+                        "mx-0.5 flex min-w-0 items-center truncate rounded px-1 text-left text-[0.68rem] leading-4",
+                        b.external
+                          ? "bg-[var(--color-exempt-soft)] font-medium text-[var(--color-exempt)]"
+                          : "bg-[var(--color-check-soft)] text-[var(--color-check)]",
+                      )}
+                    >
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Hour grid */}
@@ -153,7 +200,10 @@ export function WeekView({
               ))}
             </div>
             {days.map((iso) => {
-              const timed = (feeds.get(iso) ?? []).filter((f) => !f.allDay);
+              // Multi-day events live in the all-day bars band instead.
+              const timed = (feeds.get(iso) ?? []).filter(
+                (f) => !f.allDay && !f.span,
+              );
               return (
                 <div
                   key={iso}
@@ -212,7 +262,6 @@ export function WeekView({
                         >
                           {f.recurring ? "↻ " : ""}
                           {feedTitle(f)}
-                          {f.span ? ` (${f.span.day}/${f.span.total})` : ""}
                         </span>
                         <span className="block truncate text-[var(--muted)]">
                           {f.time}

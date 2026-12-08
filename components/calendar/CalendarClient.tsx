@@ -194,11 +194,14 @@ export function CalendarClient() {
           <MonthGrid
             days={month.days}
             leadOffset={month.leadOffset}
+            events={data.events}
             feeds={monthFeeds}
-            anchorMonth={parseISO(anchor).getMonth()}
             today={today}
             selected={selected}
             onSelect={(iso) => setSelected(iso === selected ? null : iso)}
+            onEventClick={(id, occ) =>
+              setDialog({ eventId: id, date: occ ?? anchor, occurrenceDate: occ })
+            }
           />
           {selected && (
             <DayDetail

@@ -19,11 +19,12 @@ import { notifyExternalAdd } from "@/lib/push";
  *     "end": "15:00", "location": "123 Main St", "externalId": "id-1" }
  *
  * Same fields and validation as /api/v1/events (start/end "HH:MM", all-day
- * when start is omitted or allDay:true, single-day, end after start).
- * externalId dedup applies per source, so ids only collide with other
- * external adds. Every NEW add fires a push notification to the owner's
- * devices (a dedup hit adds nothing, so it stays silent). The row syncs to
- * the owner's devices on their next pull.
+ * when start is omitted or allDay:true, end after start). Multi-day events:
+ * pass an inclusive "endDate" on or after "date" — the calendar renders those
+ * as one solid bar spanning the days. externalId dedup applies per source, so
+ * ids only collide with other external adds. Every NEW add fires a push
+ * notification to the owner's devices (a dedup hit adds nothing, so it stays
+ * silent). The row syncs to the owner's devices on their next pull.
  *
  * External keys only — an internal-scoped key gets a 403 here (and vice
  * versa on /api/v1/events).
@@ -75,9 +76,13 @@ export async function POST(req: NextRequest) {
         m === null
           ? ""
           : ` ${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      // Multi-day adds show the whole range, not just the first day.
+      const dateLabel = result.record.endDate
+        ? `${format(parseISO(result.record.date), "d MMM")}–${format(parseISO(result.record.endDate), "d MMM")}`
+        : format(parseISO(result.record.date), "d MMM");
       await notifyExternalAdd(key.userId, {
         isTodo: false,
-        body: `${result.record.title} — ${format(parseISO(result.record.date), "d MMM")}${time} — via ${key.keyName}`,
+        body: `${result.record.title} — ${dateLabel}${time} — via ${key.keyName}`,
         tag: `external-event-${result.record.id}`,
         url: "/calendar",
       });

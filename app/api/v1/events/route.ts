@@ -16,10 +16,11 @@ import { insertApiEvent, touchApiKey } from "@/lib/db";
  *     "end": "10:15", "location": "123 Main St", "externalId": "id-1" }
  *
  * `start`/`end` are "HH:MM" local times; omitting `start` (or allDay:true)
- * makes an all-day event. `externalId` is optional dedup: sending the same
- * id again returns the existing event (200) instead of duplicating it (201).
- * Events are single-day; end must be after start. The row syncs to the
- * owner's devices on their next pull.
+ * makes an all-day event. Multi-day events: pass an inclusive `endDate` on or
+ * after `date` — the calendar renders those as one solid bar spanning the
+ * days. `externalId` is optional dedup: sending the same id again returns the
+ * existing event (200) instead of duplicating it (201). End must be after
+ * start. The row syncs to the owner's devices on their next pull.
  *
  * Internal keys only — an external-scoped key gets a 403 here (and vice
  * versa on /api/v1/external/events).

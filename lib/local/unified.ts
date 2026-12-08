@@ -160,6 +160,124 @@ export function buildDayFeed(dateISO: string, data: UnifiedData): FeedEntry[] {
   return entries;
 }
 
+/** A multi-day event occurrence rendered as ONE bar spanning the day columns
+ *  of a grid (a month-grid week or the week view's all-day band), instead of
+ *  one chip per day. `startCol`/`spanCols` are already clipped to the
+ *  rendered range; `startISO`/`endISO` are the occurrence's real (unclipped)
+ *  first/last days for tooltips. */
+export interface MultiDayBar {
+  key: string; // event id + occurrence start (recurring: one bar per occurrence)
+  id: string;
+  title: string;
+  external: boolean;
+  recurring: boolean;
+  /** Start-time label "HH:MM" when the event is timed, else null. */
+  time: string | null;
+  startISO: string;
+  endISO: string;
+  /** The occurrence's first day — passed to the edit dialog (skip occurrence). */
+  occurrenceDate: string;
+  /** 0-based first column within the rendered range. */
+  startCol: number;
+  /** Columns covered (≥1 after clipping to the range edges). */
+  spanCols: number;
+  /** Stacked lane index — events overlapping in the range get separate rows. */
+  lane: number;
+}
+
+/**
+ * Bars for every multi-day event occurrence that touches `days` (a contiguous
+ * rendered range). Clipped to the range and packed into lanes so overlapping
+ * events stack instead of colliding. Single-day events stay day chips and are
+ * not bars. Recurring events contribute one bar per occurrence, honouring
+ * excludedDates — same occurrence logic as buildDayFeed, range-level.
+ */
+export function buildMultiDayBars(
+  days: string[],
+  events: EventRecord[],
+): { bars: MultiDayBar[]; laneCount: number } {
+  if (days.length === 0) return { bars: [], laneCount: 0 };
+  const first = days[0];
+  const last = days[days.length - 1];
+  const colOf = new Map(days.map((d, i) => [d, i] as const));
+
+  const out: MultiDayBar[] = [];
+  for (const e of events) {
+    if (e.deleted) continue;
+    const duration =
+      e.endDate && e.endDate > e.date
+        ? Math.min(diffDaysISO(e.date, e.endDate), MAX_MULTI_DAY_SPAN)
+        : 0;
+    if (duration === 0) continue; // single-day events render as day chips
+
+    const base = {
+      id: e.id,
+      title: e.title || "(untitled event)",
+      external: e.source === "external",
+      recurring: !!e.recurrence,
+      time: e.allDay ? null : minutesLabel(e.startMin),
+    };
+
+    // Occurrence start dates that can touch the range: an occurrence spans
+    // duration+1 days, so starts before `first` still reach into it.
+    const starts: string[] = [];
+    if (!e.recurrence) {
+      starts.push(e.date);
+    } else {
+      const excluded = e.excludedDates?.length ? new Set(e.excludedDates) : null;
+      for (
+        let s = addDaysISO(first, -duration);
+        s <= last;
+        s = addDaysISO(s, 1)
+      ) {
+        if (excluded?.has(s)) continue;
+        if (matchesRecurrence(e.recurrence, e.date, s)) starts.push(s);
+      }
+    }
+
+    for (const startISO of starts) {
+      const endISO = addDaysISO(startISO, duration);
+      if (endISO < first || startISO > last) continue; // misses the range
+      // Clip to the visible columns.
+      const from = startISO < first ? first : startISO;
+      const to = endISO > last ? last : endISO;
+      const startCol = colOf.get(from)!;
+      const spanCols = colOf.get(to)! - startCol + 1;
+      if (spanCols <= 0) continue;
+      out.push({
+        key: `${e.id}:${startISO}`,
+        ...base,
+        startISO,
+        endISO,
+        occurrenceDate: startISO,
+        startCol,
+        spanCols,
+        lane: 0,
+      });
+    }
+  }
+
+  // Lane packing: earliest-starting (then longest) bars first; each bar takes
+  // the first lane whose last column ends strictly before it starts.
+  out.sort(
+    (a, b) =>
+      a.startCol - b.startCol ||
+      b.spanCols - a.spanCols ||
+      a.title.localeCompare(b.title),
+  );
+  const laneEnds: number[] = []; // last column (inclusive) used per lane
+  for (const bar of out) {
+    let lane = laneEnds.findIndex((end) => bar.startCol > end);
+    if (lane === -1) {
+      lane = laneEnds.length;
+      laneEnds.push(-1);
+    }
+    laneEnds[lane] = bar.startCol + bar.spanCols - 1;
+    bar.lane = lane;
+  }
+  return { bars: out, laneCount: laneEnds.length };
+}
+
 /** Feeds for every day in [fromISO, toISO] inclusive — Map may miss empty days. */
 export function buildRangeFeeds(
   fromISO: string,

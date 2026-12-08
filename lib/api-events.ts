@@ -2,7 +2,8 @@ import "server-only";
 import { isValidISODate } from "./api-helpers";
 
 /** Fields every events-add API shares (internal /api/v1/events and external
- *  /api/v1/external/events), minus source — the route picks that. */
+ *  /api/v1/external/events), minus source — the route picks that. `endDate`
+ *  is the inclusive last day of a multi-day event (null = single-day). */
 export interface EventInput {
   title: string;
   description: string;
