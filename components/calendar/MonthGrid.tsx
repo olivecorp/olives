@@ -15,6 +15,12 @@ import {
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+// Multi-day bar geometry (px): bars overlay the cells' upper portion — one
+// 20px lane per overlap row, crossing the 1px column borders.
+const BAR_LANE = 20;
+const BAR_TOP = 2;
+const BAR_INSET = 2;
+
 /** Bar text/title — the EXTERNAL prefix matches the day chips. */
 function barTitle(b: MultiDayBar): string {
   return b.external ? `EXTERNAL: ${b.title}` : b.title;
@@ -22,12 +28,12 @@ function barTitle(b: MultiDayBar): string {
 
 /**
  * Month grid (Monday-first, matching the checklist's Month view). Each week
- * is its own 7-column grid: day cells in row 1, and multi-day events as one
- * solid bar spanning the columns they cover in the rows below (lanes stack
- * when bars overlap) — no more "2/8"-style chip per day. Cells show single-day
- * event chips, a dot per dated todo (green when done), and a note marker;
- * clicking a cell selects the day for the detail list below, clicking a bar
- * opens the event.
+ * is its own 7-column grid of day cells, and multi-day events are ONE solid
+ * bar laid over the top of the cells — spanning across the column borders,
+ * not in a band row of its own — so weeks with and without them keep the
+ * same shape. Cells show single-day event chips, a dot per dated todo (green
+ * when done), and a note marker; clicking a cell selects the day for the
+ * detail list below, clicking a bar opens the event.
  */
 export function MonthGrid({
   days,
@@ -75,13 +81,13 @@ export function MonthGrid({
           ))}
         </div>
         {/* gap-px over the border-colored background draws the cell lines;
-            per-week grids so bars can span a week's columns. */}
+            per-week grids so bars can overlay a week's columns. */}
         <div className="flex flex-col gap-px overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--border)]">
           {weeks.map((week) => {
-            const { bars } = buildMultiDayBars(week, events);
+            const { bars, laneCount } = buildMultiDayBars(week, events);
             return (
-              <div key={week[0]} className="grid grid-cols-7 gap-px">
-                {week.map((iso, col) => {
+              <div key={week[0]} className="relative grid grid-cols-7 gap-px">
+                {week.map((iso) => {
                   const inMonth = inMonthSet.has(iso);
                   if (!inMonth) {
                     return (
@@ -89,8 +95,8 @@ export function MonthGrid({
                     );
                   }
                   const feed = feeds.get(iso) ?? [];
-                  // Multi-day events are the spanning bars below — the cells
-                  // only chip single-day events.
+                  // Multi-day events are the overlay bars — the cells only
+                  // chip single-day events.
                   const chips = feed.filter(
                     (f) => f.kind === "event" && !f.span,
                   );
@@ -101,7 +107,14 @@ export function MonthGrid({
                     <button
                       key={iso}
                       onClick={() => onSelect(iso)}
-                      style={{ gridColumn: col + 1, gridRow: 1 }}
+                      // Bar weeks stay the same height — the bars borrow the
+                      // top of the cells, so cell content starts below them
+                      // (inline paddingTop overrides the p-1 padding-top).
+                      style={
+                        laneCount > 0
+                          ? { paddingTop: BAR_TOP + laneCount * BAR_LANE + 2 }
+                          : undefined
+                      }
                       className={cn(
                         "flex min-h-16 flex-col gap-0.5 overflow-hidden bg-[var(--card)] p-1 text-left align-top transition-colors hover:bg-black/[0.03] sm:min-h-24 sm:p-1.5",
                         isToday && "bg-[var(--color-check-soft)]",
@@ -170,11 +183,18 @@ export function MonthGrid({
                     onClick={() => onEventClick(b.id, b.occurrenceDate)}
                     title={`${barTitle(b)} — ${format(parseISO(b.startISO), "d MMM")} → ${format(parseISO(b.endISO), "d MMM")}${b.time ? ` ${b.time}` : ""}`}
                     style={{
-                      gridColumn: `${b.startCol + 1} / span ${b.spanCols}`,
-                      gridRow: b.lane + 2,
+                      position: "absolute",
+                      top: BAR_TOP + b.lane * BAR_LANE,
+                      height: BAR_LANE - 2,
+                      // The bar runs the full span, crossing the 1px column
+                      // borders: with gap-px a column is (100% - 6px)/7 wide
+                      // and the left edge of column c sits at c*(cell + 1px).
+                      left: `calc(${b.startCol} * ((100% - 6px) / 7) + ${b.startCol + BAR_INSET}px)`,
+                      width: `calc(${b.spanCols} * ((100% - 6px) / 7) + ${b.spanCols - 1}px - ${2 * BAR_INSET}px)`,
+                      zIndex: 1,
                     }}
                     className={cn(
-                      "flex min-w-0 items-center truncate rounded px-1 text-left text-[0.6rem] font-semibold leading-4 sm:text-[0.65rem]",
+                      "flex min-w-0 items-center overflow-hidden rounded px-1 text-left text-[0.6rem] font-semibold sm:text-[0.65rem]",
                       b.external
                         ? "bg-[var(--color-exempt-soft)] text-[var(--color-exempt)]"
                         : "bg-[var(--color-check-soft)] text-[var(--color-check)]",

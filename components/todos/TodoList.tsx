@@ -1,6 +1,6 @@
 "use client";
 
-import { GripVertical } from "lucide-react";
+import { ArrowDownUp, GripVertical } from "lucide-react";
 import {
   DndContext,
   KeyboardSensor,
@@ -43,7 +43,10 @@ export type ListView = "current" | "dated" | "blocked" | "low";
  * (newest first); dragging a grip renumbers the whole section 1..n, pinning
  * it in the arranged order. Rows that later move into the section (new, or
  * re-dated/re-prioritized/unblocked — those edits reset sortOrder) surface
- * at the top by recency until you drag them into place.
+ * at the top by recency until you drag them into place. The Dated view's
+ * "Sort by date" button is that same renumber in date order — a one-tap
+ * arrangement, not a permanent sort mode, so additions after it still land
+ * at the top.
  */
 export function TodoList({
   todos,
@@ -75,11 +78,19 @@ export function TodoList({
 
   const open = todos.filter((t) => !t.completed && inView(t));
   const done = todos.filter((t) => t.completed && inView(t));
-  if (variant === "dated") {
-    const byDateAsc = (a: TodoRecord, b: TodoRecord) =>
-      (a.date ?? "").localeCompare(b.date ?? "");
-    open.sort(byDateAsc);
-    done.sort(byDateAsc);
+
+  // The Dated view's "Sort by date" button: one tap renumbers the open list
+  // chronologically — the same write a drag makes, so the result is pinned
+  // (and stays draggable) while later additions still surface at the top.
+  function sortByDate() {
+    [...open]
+      .sort(
+        (a, b) =>
+          (a.date ?? "").localeCompare(b.date ?? "") || b.updatedAt - a.updatedAt,
+      )
+      .forEach((t, i) => {
+        if (t.sortOrder !== i + 1) void updateTodo(t.id, { sortOrder: i + 1 });
+      });
   }
   // External and High are pinned in their own buckets (external above
   // high); low is out of this view entirely, so everything else keeps the
@@ -166,6 +177,17 @@ export function TodoList({
       onDragEnd={handleDragEnd}
     >
       <div className="flex flex-col gap-6">
+        {variant === "dated" && open.length > 1 && (
+          <div className="flex justify-end">
+            <button
+              onClick={sortByDate}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] px-2.5 text-xs font-semibold text-[var(--muted)] transition-colors hover:bg-black/5"
+            >
+              <ArrowDownUp className="h-3.5 w-3.5" />
+              Sort by date
+            </button>
+          </div>
+        )}
         {sections.map((s) => (
           <section key={s.key}>
             {s.key === "done" ? (
