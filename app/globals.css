@@ -24,6 +24,8 @@
   --color-nocheck-soft: #fee2e2;
   --color-exempt: #f59e0b;      /* amber  — vacation/ill    */
   --color-exempt-soft: #fef3c7;
+  --color-today: #2563eb;       /* blue   — calendar "today" */
+  --color-today-soft: #dbeafe;
 }
 
 html,

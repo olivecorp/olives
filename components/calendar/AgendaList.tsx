@@ -48,7 +48,7 @@ export function AgendaList({
             <h2
               className={cn(
                 "mb-1 text-xs font-semibold uppercase tracking-wide",
-                isToday ? "text-[var(--color-check)]" : "text-[var(--muted)]",
+                isToday ? "text-[var(--color-today)]" : "text-[var(--muted)]",
               )}
             >
               {isToday

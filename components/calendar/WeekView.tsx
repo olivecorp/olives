@@ -85,7 +85,7 @@ export function WeekView({
                   className={cn(
                     "bg-[var(--card)] py-1 text-center text-xs font-semibold",
                     iso === today
-                      ? "text-[var(--color-check)]"
+                      ? "text-[var(--color-today)]"
                       : "text-[var(--muted)]",
                   )}
                 >
@@ -107,7 +107,7 @@ export function WeekView({
                     key={iso}
                     className={cn(
                       "flex min-h-10 flex-col gap-0.5 bg-[var(--card)] p-1",
-                      iso === today && "bg-[var(--color-check-soft)]",
+                      iso === today && "bg-[var(--color-today-soft)]",
                     )}
                   >
                     {allday.slice(0, 2).map((f) => {
@@ -209,7 +209,7 @@ export function WeekView({
                   key={iso}
                   className={cn(
                     "relative",
-                    iso === today && "bg-[var(--color-check-soft)]/30",
+                    iso === today && "bg-[var(--color-today-soft)]/30",
                   )}
                   style={{ height: 24 * HOUR_H }}
                   onClick={(e) => {

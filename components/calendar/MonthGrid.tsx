@@ -117,14 +117,14 @@ export function MonthGrid({
                       }
                       className={cn(
                         "flex min-h-16 flex-col gap-0.5 overflow-hidden bg-[var(--card)] p-1 text-left align-top transition-colors hover:bg-black/[0.03] sm:min-h-24 sm:p-1.5",
-                        isToday && "bg-[var(--color-check-soft)]",
-                        selected === iso && "ring-2 ring-inset ring-[var(--color-check)]",
+                        isToday && "bg-[var(--color-today-soft)]",
+                        selected === iso && "ring-2 ring-inset ring-[var(--color-today)]",
                       )}
                     >
                       <span
                         className={cn(
                           "text-[0.65rem] font-semibold tabular-nums sm:text-xs",
-                          isToday ? "text-[var(--color-check)]" : "text-[var(--muted)]",
+                          isToday ? "text-[var(--color-today)]" : "text-[var(--muted)]",
                         )}
                       >
                         {format(parseISO(iso), "d")}
